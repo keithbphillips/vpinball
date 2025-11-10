@@ -72,7 +72,6 @@ class VPinballActivity : SDLActivity() {
             "dof",
             "pupdmd",
             "avcodec",
-            "avdevice",
             "avfilter",
             "avformat",
             "avutil",
