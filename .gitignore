@@ -30,3 +30,17 @@ VisualPinball.sln
 /*.vcxproj
 /*.vcxproj.filters
 /.build
+
+# quest-pin: WSL/Windows download junk and local scratch
+*:Zone.Identifier
+*.log
+*.new
+
+# quest-pin: never commit community tables or PinMAME ROMs
+roms/
+*.nv
+# Community tables (keep only upstream's own test/calibration tables under tables/ and src/assets)
+tables/*.vpx
+!tables/JP's VPX8 Physics Rev3.1 Elasticity_Test.vpx
+!tables/Nudge Test and Calibration.vpx
+!tables/Screen Size Calibration.vpx

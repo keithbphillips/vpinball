@@ -92,8 +92,14 @@ extern marker_series series;
    #endif  // XR_USE_GRAPHICS_API_OPENGL
 
    #ifdef XR_USE_GRAPHICS_API_OPENGL_ES
-   #include "sdl3/SDL_egl.h"
+   #include "SDL3/SDL.h"
+   #include "SDL3/SDL_egl.h"
    #endif  // XR_USE_GRAPHICS_API_OPENGL_ES
+
+   #ifdef XR_USE_PLATFORM_ANDROID
+   #include <jni.h>
+   #include "SDL3/SDL_system.h"
+   #endif  // XR_USE_PLATFORM_ANDROID
 
    #ifdef XR_USE_GRAPHICS_API_VULKAN
    #include <vulkan/vulkan.h>
@@ -193,8 +199,11 @@ inline static void XrPosef_ToMatrix3D(Matrix3D* result, const XrPosef* pose)
 class XRGraphicBackend
 {
 public:
+   virtual ~XRGraphicBackend() = default;
+
    virtual void* GetGraphicContext() const = 0;
    virtual void* GetGraphicsBinding() = 0;
+   virtual void MakeContextCurrentOnThread() = 0; // Make graphics context current on calling thread
 
    virtual XrSwapchainImageBaseHeader* AllocateSwapchainImageData(XrSwapchain swapchain, VRDevice::SwapchainType type, uint32_t count) = 0;
    virtual void FreeSwapchainImageData(XrSwapchain swapchain) = 0;
@@ -231,6 +240,390 @@ public:
       return *swapchainFormatIt;
    }
 };
+
+
+#ifdef XR_USE_GRAPHICS_API_OPENGL_ES
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+
+class XROpenGLESBackend final : public XRGraphicBackend
+{
+public:
+   XROpenGLESBackend(const XrInstance& m_xrInstance, const XrSystemId& m_systemID)
+   {
+      // Get the function pointer for xrGetOpenGLESGraphicsRequirementsKHR
+      PFN_xrGetOpenGLESGraphicsRequirementsKHR pfnGetOpenGLESGraphicsRequirementsKHR = nullptr;
+      OPENXR_CHECK(xrGetInstanceProcAddr(m_xrInstance, "xrGetOpenGLESGraphicsRequirementsKHR",
+                                         reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetOpenGLESGraphicsRequirementsKHR)),
+                   "Failed to get xrGetOpenGLESGraphicsRequirementsKHR");
+
+      // Query the graphics requirements
+      XrGraphicsRequirementsOpenGLESKHR graphicsRequirements{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
+      OPENXR_CHECK(pfnGetOpenGLESGraphicsRequirementsKHR(m_xrInstance, m_systemID, &graphicsRequirements),
+                   "Failed to get OpenGL ES Graphics Requirements");
+
+      // Create our own EGL context for OpenXR/bgfx (similar to Meta SDK approach)
+      m_eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+      if (m_eglDisplay == EGL_NO_DISPLAY)
+      {
+         PLOGE << "ERROR: Failed to get EGL display";
+         return;
+      }
+
+      EGLint majorVersion, minorVersion;
+      if (!eglInitialize(m_eglDisplay, &majorVersion, &minorVersion))
+      {
+         PLOGE << "ERROR: Failed to initialize EGL";
+         return;
+      }
+
+      PLOGI << "EGL version: " << majorVersion << "." << minorVersion;
+
+      // Choose EGL config
+      const EGLint configAttribs[] = {
+         EGL_RED_SIZE, 8,
+         EGL_GREEN_SIZE, 8,
+         EGL_BLUE_SIZE, 8,
+         EGL_ALPHA_SIZE, 8,
+         EGL_DEPTH_SIZE, 0,
+         EGL_STENCIL_SIZE, 0,
+         EGL_SAMPLES, 0,
+         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+         EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+         EGL_NONE
+      };
+
+      EGLConfig configs[1024];
+      EGLint numConfigs = 0;
+      if (!eglGetConfigs(m_eglDisplay, configs, 1024, &numConfigs))
+      {
+         PLOGE << "ERROR: eglGetConfigs failed";
+         return;
+      }
+
+      m_eglConfig = nullptr;
+      for (int i = 0; i < numConfigs; i++)
+      {
+         EGLint value = 0;
+
+         eglGetConfigAttrib(m_eglDisplay, configs[i], EGL_RENDERABLE_TYPE, &value);
+         if (!(value & EGL_OPENGL_ES3_BIT))
+            continue;
+
+         eglGetConfigAttrib(m_eglDisplay, configs[i], EGL_SURFACE_TYPE, &value);
+         if (!(value & (EGL_WINDOW_BIT | EGL_PBUFFER_BIT)))
+            continue;
+
+         // Check all required attributes match
+         bool matches = true;
+         for (int j = 0; configAttribs[j] != EGL_NONE && matches; j += 2)
+         {
+            if (configAttribs[j] == EGL_RENDERABLE_TYPE || configAttribs[j] == EGL_SURFACE_TYPE)
+               continue; // Already checked
+
+            eglGetConfigAttrib(m_eglDisplay, configs[i], configAttribs[j], &value);
+            if (value != configAttribs[j + 1])
+               matches = false;
+         }
+
+         if (matches)
+         {
+            m_eglConfig = configs[i];
+            PLOGI << "Selected EGL config " << i;
+            break;
+         }
+      }
+
+      if (m_eglConfig == nullptr)
+      {
+         PLOGE << "ERROR: Failed to find suitable EGL config";
+         return;
+      }
+
+      // Create EGL context
+      const EGLint contextAttribs[] = {
+         EGL_CONTEXT_CLIENT_VERSION, 3,
+         EGL_NONE
+      };
+
+      m_eglContext = eglCreateContext(m_eglDisplay, m_eglConfig, EGL_NO_CONTEXT, contextAttribs);
+      if (m_eglContext == EGL_NO_CONTEXT)
+      {
+         PLOGE << "ERROR: eglCreateContext failed: " << eglGetError();
+         return;
+      }
+
+      // Create a tiny PBuffer surface (needed for eglMakeCurrent)
+      const EGLint surfaceAttribs[] = {
+         EGL_WIDTH, 16,
+         EGL_HEIGHT, 16,
+         EGL_NONE
+      };
+
+      m_eglSurface = eglCreatePbufferSurface(m_eglDisplay, m_eglConfig, surfaceAttribs);
+      if (m_eglSurface == EGL_NO_SURFACE)
+      {
+         PLOGE << "ERROR: eglCreatePbufferSurface failed: " << eglGetError();
+         eglDestroyContext(m_eglDisplay, m_eglContext);
+         m_eglContext = EGL_NO_CONTEXT;
+         return;
+      }
+
+      // Make context current so we can query GL version
+      if (!eglMakeCurrent(m_eglDisplay, m_eglSurface, m_eglSurface, m_eglContext))
+      {
+         PLOGE << "ERROR: eglMakeCurrent failed: " << eglGetError();
+         eglDestroySurface(m_eglDisplay, m_eglSurface);
+         eglDestroyContext(m_eglDisplay, m_eglContext);
+         m_eglContext = EGL_NO_CONTEXT;
+         return;
+      }
+
+      // Verify OpenGL ES version
+      GLint glMajorVersion = 0;
+      GLint glMinorVersion = 0;
+      glGetIntegerv(GL_MAJOR_VERSION, &glMajorVersion);
+      glGetIntegerv(GL_MINOR_VERSION, &glMinorVersion);
+
+      PLOGI << "OpenGL ES version: " << glMajorVersion << "." << glMinorVersion;
+
+      const XrVersion desiredApiVersion = XR_MAKE_VERSION(glMajorVersion, glMinorVersion, 0);
+      if (graphicsRequirements.minApiVersionSupported > desiredApiVersion)
+      {
+         PLOGE << "ERROR: OpenXR requires at least OpenGL ES "
+               << XR_VERSION_MAJOR(graphicsRequirements.minApiVersionSupported) << "."
+               << XR_VERSION_MINOR(graphicsRequirements.minApiVersionSupported)
+               << " but we have " << glMajorVersion << "." << glMinorVersion;
+      }
+
+      // Release the context from this thread: an EGL context can only be current on one thread at
+      // a time, and it must be current on the bgfx render thread (MakeContextCurrentOnThread) for
+      // bgfx init and OpenXR swapchain creation to work there.
+      if (!eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+         PLOGE << "ERROR: Failed to release EGL context from setup thread: 0x" << std::hex << eglGetError() << std::dec;
+   }
+
+   ~XROpenGLESBackend()
+   {
+      if (m_eglDisplay != EGL_NO_DISPLAY)
+      {
+         eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+
+         if (m_eglSurface != EGL_NO_SURFACE)
+         {
+            eglDestroySurface(m_eglDisplay, m_eglSurface);
+            m_eglSurface = EGL_NO_SURFACE;
+         }
+
+         if (m_eglContext != EGL_NO_CONTEXT)
+         {
+            eglDestroyContext(m_eglDisplay, m_eglContext);
+            m_eglContext = EGL_NO_CONTEXT;
+         }
+
+         eglTerminate(m_eglDisplay);
+         m_eglDisplay = EGL_NO_DISPLAY;
+      }
+   }
+
+   void* GetGraphicContext() const override
+   {
+      // Return the EGL context for bgfx to use
+      // bgfx needs this to properly set up OpenGL ES on Android
+      return m_eglContext;
+   }
+
+   void* GetGraphicsBinding() override
+   {
+      m_graphicsBinding = {XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+      m_graphicsBinding.display = m_eglDisplay;
+      m_graphicsBinding.config = m_eglConfig;
+      m_graphicsBinding.context = m_eglContext;
+      return &m_graphicsBinding;
+   }
+
+   void MakeContextCurrentOnThread() override
+   {
+      // Make the EGL context current on the calling thread (needed for bgfx render thread)
+      PLOGI << "XROpenGLESBackend: Making EGL context current on render thread...";
+      EGLBoolean result = eglMakeCurrent(m_eglDisplay, m_eglSurface, m_eglSurface, m_eglContext);
+      if (!result)
+      {
+         EGLint error = eglGetError();
+         PLOGE << "ERROR: eglMakeCurrent failed on render thread. Error code: 0x" << std::hex << error << std::dec;
+      }
+      else
+      {
+         PLOGI << "SUCCESS: EGL context made current on render thread";
+         // Verify it's actually current
+         EGLContext currentCtx = eglGetCurrentContext();
+         EGLDisplay currentDisp = eglGetCurrentDisplay();
+         PLOGI << "Current context: " << currentCtx << ", expected: " << m_eglContext;
+         PLOGI << "Current display: " << currentDisp << ", expected: " << m_eglDisplay;
+      }
+   }
+
+   void CreateImageViews(VRDevice::SwapchainInfo& swapchain) override
+   {
+      uint64_t flags = BGFX_TEXTURE_RT;
+      swapchain.format = bgfx::TextureFormat::Enum::Count;
+
+      // Map OpenGL ES formats to bgfx formats
+      switch (swapchain.backendFormat)
+      {
+      case GL_RGBA8:
+         swapchain.format = bgfx::TextureFormat::RGBA8;
+         break;
+      case GL_SRGB8_ALPHA8:
+         swapchain.format = bgfx::TextureFormat::RGBA8;
+         flags |= BGFX_TEXTURE_SRGB;
+         break;
+      case GL_RGBA8_SNORM:
+         swapchain.format = bgfx::TextureFormat::RGBA8S;
+         break;
+      case GL_DEPTH_COMPONENT16:
+         swapchain.format = bgfx::TextureFormat::D16;
+         flags |= BGFX_TEXTURE_BLIT_DST;
+         break;
+      case GL_DEPTH_COMPONENT24:
+         swapchain.format = bgfx::TextureFormat::D24;
+         flags |= BGFX_TEXTURE_BLIT_DST;
+         break;
+      case GL_DEPTH_COMPONENT32F:
+         swapchain.format = bgfx::TextureFormat::D32F;
+         flags |= BGFX_TEXTURE_BLIT_DST;
+         break;
+      case GL_DEPTH24_STENCIL8:
+         swapchain.format = bgfx::TextureFormat::D24S8;
+         flags |= BGFX_TEXTURE_BLIT_DST;
+         break;
+      default:
+         PLOGE << "ERROR: OpenGL ES: Unsupported swapchain format: 0x" << std::hex << swapchain.backendFormat << std::dec;
+         assert(false);
+         break;
+      }
+
+      if (swapchain.format == bgfx::TextureFormat::Enum::Count)
+      {
+         PLOGE << "ERROR: OpenGL ES: No bgfx format mapping for swapchain format 0x" << std::hex << swapchain.backendFormat << std::dec << ", VR rendering will not work";
+         return;
+      }
+
+      // If the backend does not support sRGB sampling for this format, fall back to non-sRGB (the data is still sRGB encoded for the compositor)
+      if ((flags & BGFX_TEXTURE_SRGB) && !(bgfx::getCaps()->formats[swapchain.format] & BGFX_CAPS_FORMAT_TEXTURE_2D_SRGB))
+      {
+         PLOGW << "OpenGL ES: sRGB sampling not supported for format " << swapchain.format << ", dropping BGFX_TEXTURE_SRGB flag";
+         flags &= ~BGFX_TEXTURE_SRGB;
+      }
+
+      if (!bgfx::isTextureValid(0, false, swapchain.arraySize, swapchain.format, flags))
+      {
+         PLOGE << "ERROR: OpenGL ES: bgfx rejects swapchain texture (format " << swapchain.format << ", layers " << swapchain.arraySize
+               << ", flags 0x" << std::hex << flags << std::dec << ", caps 0x" << std::hex << bgfx::getCaps()->formats[swapchain.format] << std::dec << "), VR rendering will not work";
+         return;
+      }
+
+      // Create bgfx texture wrappers for each swapchain image
+      const auto& swapchainImages = m_swapchainImagesMap[swapchain.swapchain].second;
+      for (size_t i = 0; i < swapchainImages.size(); i++)
+      {
+         const GLuint glTexture = swapchainImages[i].image;
+         const bgfx::TextureHandle handle = bgfx::createTexture2D(
+            swapchain.width,
+            swapchain.height,
+            false,
+            swapchain.arraySize,
+            swapchain.format,
+            flags
+         );
+         if (!bgfx::isValid(handle))
+         {
+            PLOGE << "ERROR: OpenGL ES: Failed to create bgfx texture for swapchain image " << i << ", VR rendering will not work";
+            return;
+         }
+
+         // This thread is both the bgfx API and render thread (bgfx::renderFrame was called before
+         // bgfx::init), so pump a frame to actually create the GL texture object, then replace it
+         // with the OpenXR swapchain image (same approach as the D3D11 backend).
+         bgfx::frame();
+         uintptr_t nativePtr = bgfx::overrideInternal(handle, static_cast<uintptr_t>(glTexture));
+         if (!nativePtr)
+         {
+            PLOGE << "ERROR: OpenGL ES: Failed to override bgfx texture with GL texture " << glTexture;
+         }
+         else
+         {
+            PLOGI << "OpenGL ES: Swapchain image " << i << " imported into bgfx (GL texture " << glTexture << ")";
+         }
+
+         swapchain.imageViews.push_back(handle);
+      }
+   }
+
+   XrSwapchainImageBaseHeader* AllocateSwapchainImageData(XrSwapchain swapchain, VRDevice::SwapchainType type, uint32_t count) override
+   {
+      m_swapchainImagesMap[swapchain].first = type;
+      m_swapchainImagesMap[swapchain].second.resize(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+      return reinterpret_cast<XrSwapchainImageBaseHeader*>(m_swapchainImagesMap[swapchain].second.data());
+   }
+
+   void* GetSwapchainImage(XrSwapchain swapchain, uint32_t index) override
+   {
+      return reinterpret_cast<void*>(static_cast<uintptr_t>(m_swapchainImagesMap[swapchain].second[index].image));
+   }
+
+   void FreeSwapchainImageData(XrSwapchain swapchain) override
+   {
+      m_swapchainImagesMap[swapchain].second.clear();
+      m_swapchainImagesMap.erase(swapchain);
+   }
+
+   const std::vector<int64_t> GetSupportedColorSwapchainFormats() override
+   {
+      // Return supported color formats, filtered by what the bgfx GLES renderer can use as a render target
+      // (called after bgfx::init, so runtime caps are available)
+      const bgfx::Caps* caps = bgfx::getCaps();
+      std::vector<int64_t> formats;
+      if (caps->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+      {
+         formats.push_back(GL_SRGB8_ALPHA8);
+         formats.push_back(GL_RGBA8);
+      }
+      if (caps->formats[bgfx::TextureFormat::RGBA8S] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+         formats.push_back(GL_RGBA8_SNORM);
+      if (formats.empty())
+         PLOGE << "ERROR: OpenGL ES: No bgfx-compatible color swapchain format available";
+      return formats;
+   }
+
+   const std::vector<int64_t> GetSupportedDepthSwapchainFormats() override
+   {
+      // Return supported depth formats, filtered by what the bgfx GLES renderer can use as a render target
+      const bgfx::Caps* caps = bgfx::getCaps();
+      std::vector<int64_t> formats;
+      if (caps->formats[bgfx::TextureFormat::D24] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+         formats.push_back(GL_DEPTH_COMPONENT24);
+      if (caps->formats[bgfx::TextureFormat::D32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+         formats.push_back(GL_DEPTH_COMPONENT32F);
+      if (caps->formats[bgfx::TextureFormat::D16] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+         formats.push_back(GL_DEPTH_COMPONENT16);
+      if (caps->formats[bgfx::TextureFormat::D24S8] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+         formats.push_back(GL_DEPTH24_STENCIL8);
+      if (formats.empty())
+         PLOGE << "ERROR: OpenGL ES: No bgfx-compatible depth swapchain format available";
+      return formats;
+   }
+
+private:
+   EGLDisplay m_eglDisplay = EGL_NO_DISPLAY;
+   EGLContext m_eglContext = EGL_NO_CONTEXT;
+   EGLConfig m_eglConfig = nullptr;
+   EGLSurface m_eglSurface = EGL_NO_SURFACE;
+   XrGraphicsBindingOpenGLESAndroidKHR m_graphicsBinding{};
+   ankerl::unordered_dense::map<XrSwapchain, std::pair<VRDevice::SwapchainType, std::vector<XrSwapchainImageOpenGLESKHR>>> m_swapchainImagesMap{};
+};
+#endif
 
 
 #ifdef XR_USE_GRAPHICS_API_D3D11
@@ -327,6 +720,11 @@ public:
       return &graphicsBinding;
    }
 
+   void MakeContextCurrentOnThread() override
+   {
+      // No-op for D3D11 - context management is handled differently
+   }
+
    void CreateImageViews(VRDevice::SwapchainInfo& swapchain) override
    {
       // TODO BGFX_TEXTURE_BLIT_DST was added since we are blitting the depth instead of directly using it. Remove asap
@@ -411,6 +809,9 @@ VRDevice::VRDevice()
       m_lockbarWidth = settings.GetPlayer_LockbarWidth();
       m_lockbarHeight = g_pvp->m_settings.GetPlayer_LockbarHeight();
 
+      // NOTE: xrInitializeLoaderKHR is NOT needed when using the Maven OpenXR loader
+      // The Meta OpenXR SDK Maven artifact auto-initializes
+
       // Fill out an XrApplicationInfo structure detailing the names and OpenXR version.
       // The application/engine name and version are user-defined. These may help IHVs or runtimes.
       XrApplicationInfo AI;
@@ -468,18 +869,27 @@ VRDevice::VRDevice()
          }
          return false;
       };
-      // FIXME VRDevice is created before bgfx initialization (since it creates the graphic context expected by OpenXR), so bgfx::getRendererType() is not defined at this point. For the time being only D3D11 is supported (enforced in RenderDevice)
-      // const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
+      // QUEST-ONLY: OpenGL ES for Android
+      #ifdef XR_USE_PLATFORM_ANDROID
+      constexpr bgfx::RendererType::Enum renderer = bgfx::RendererType::Enum::OpenGLES;
+      #else
       constexpr bgfx::RendererType::Enum renderer = bgfx::RendererType::Enum::Direct3D11;
+      #endif
       bool hasGraphicBackend = false;
       switch (renderer)
       {
+      #ifdef XR_USE_GRAPHICS_API_OPENGL
       case bgfx::RendererType::Enum::OpenGL: hasGraphicBackend = EnableExtensionIfSupported(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME); assert(hasGraphicBackend); break;
+      #endif
+      #ifdef XR_USE_GRAPHICS_API_OPENGL_ES
       case bgfx::RendererType::Enum::OpenGLES: hasGraphicBackend = EnableExtensionIfSupported(XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME); assert(hasGraphicBackend); break;
+      #endif
       #ifdef XR_USE_GRAPHICS_API_VULKAN
          case bgfx::RendererType::Enum::Vulkan: hasGraphicBackend = EnableExtensionIfSupported(XR_KHR_VULKAN_ENABLE_EXTENSION_NAME); assert(hasGraphicBackend); break;
       #endif
+      #ifdef XR_USE_GRAPHICS_API_D3D11
          case bgfx::RendererType::Enum::Direct3D11: hasGraphicBackend = EnableExtensionIfSupported(XR_KHR_D3D11_ENABLE_EXTENSION_NAME); assert(hasGraphicBackend); break;
+      #endif
       #ifdef XR_USE_GRAPHICS_API_D3D12
          case bgfx::RendererType::Enum::Direct3D12: hasGraphicBackend = EnableExtensionIfSupported(XR_KHR_D3D12_ENABLE_EXTENSION_NAME); assert(hasGraphicBackend); break;
       #endif
@@ -490,7 +900,9 @@ VRDevice::VRDevice()
       m_depthExtensionSupported = EnableExtensionIfSupported(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME); // Should be supported but not yet implemented
       m_colorSpaceExtensionSupported = EnableExtensionIfSupported(XR_FB_COLOR_SPACE_EXTENSION_NAME);
       m_visibilityMaskExtensionSupported = EnableExtensionIfSupported(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+      #ifdef XR_USE_PLATFORM_WIN32
       m_win32PerfCounterExtensionSupported = EnableExtensionIfSupported(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
+      #endif
       #ifdef DEBUG
          m_debugUtilsExtensionSupported = EnableExtensionIfSupported(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
       #endif
@@ -769,6 +1181,12 @@ void* VRDevice::GetGraphicContext() const
    return m_backend->GetGraphicContext();
 }
 
+void VRDevice::MakeContextCurrentOnThread()
+{
+   if (m_backend)
+      m_backend->MakeContextCurrentOnThread();
+}
+
 void VRDevice::SetupHMD()
 {
    assert(m_xrInstance != XR_NULL_HANDLE);
@@ -895,7 +1313,11 @@ void VRDevice::SetupHMD()
    PLOGI << "Selected resolution: " << m_eyeWidth << 'x' << m_eyeHeight;
 
    // Create the graphics backend as OpenXR impose some settings (adapter,...) and it is also needed to initialize BGFX
+   #ifdef XR_USE_PLATFORM_ANDROID
+   m_backend = new XROpenGLESBackend(m_xrInstance, m_systemID);
+   #else
    m_backend = new XRD3D11Backend(m_xrInstance, m_systemID);
+   #endif
 }
 
 void VRDevice::CreateSession()
@@ -1505,7 +1927,9 @@ void VRDevice::RenderFrame(RenderDevice* rd, std::function<void(RenderTarget* vr
          submitFrame(vrRenderTarget);
 
          // Fill out the XrCompositionLayerProjection structure for usage with xrEndFrame().
-         renderLayerInfo.layerProjection.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT;
+         // Do not use XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT: the scene is fully opaque and the
+         // render passes do not maintain the backbuffer alpha channel (alpha 0 would make the layer invisible)
+         renderLayerInfo.layerProjection.layerFlags = XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT;
          renderLayerInfo.layerProjection.space = m_referenceSpace;
          renderLayerInfo.layerProjection.viewCount = static_cast<uint32_t>(renderLayerInfo.layerProjectionViews.size());
          renderLayerInfo.layerProjection.views = renderLayerInfo.layerProjectionViews.data();

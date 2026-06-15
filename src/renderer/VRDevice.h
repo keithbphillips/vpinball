@@ -82,6 +82,7 @@ public:
    void CreateSession();
    void ReleaseSession();
    void* GetGraphicContext() const;
+   void MakeContextCurrentOnThread(); // Make graphics context current on calling thread
    void PollEvents();
    void RenderFrame(class RenderDevice* rd, std::function<void(RenderTarget* vrRenderTarget)> submitFrame);
    void UpdateVisibilityMask(class RenderDevice* rd);
@@ -173,5 +174,18 @@ private:
 
    bool m_recenterTable = false;
    float m_sceneSize = 0.f;
+
+   #ifdef ENABLE_META_XR
+   // Meta OpenXR SDK extension support flags
+   bool m_metaBoundaryVisibilitySupported = false;
+   bool m_metaHandTrackingWideModeSupported = false;
+   bool m_metaSpatialEntityDiscoverySupported = false;
+   bool m_metaSpatialEntityPersistenceSupported = false;
+   bool m_metaBodyTrackingFidelitySupported = false;
+   bool m_metaBodyTrackingCalibrationSupported = false;
+   bool m_metaDynamicObjectTrackerSupported = false;
+   bool m_metaDynamicObjectKeyboardSupported = false;
+   bool m_metaFaceTrackingVisemesSupported = false;
+   #endif // ENABLE_META_XR
 #endif
 };

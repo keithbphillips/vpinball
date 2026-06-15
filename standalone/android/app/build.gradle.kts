@@ -106,6 +106,13 @@ android {
 
     sourceSets { named("main") { jniLibs.srcDir("src/main/jniLibs") } }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -137,4 +144,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.koin.compose)
     implementation(libs.koin.compose.navigation)
+
+    // Meta OpenXR SDK - Maven loader for Quest
+    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.49")
 }

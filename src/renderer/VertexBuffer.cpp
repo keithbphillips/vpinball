@@ -72,6 +72,13 @@ void SharedVertexBuffer::Upload()
 {
    if (!IsCreated())
    {
+      // Validate vertex declaration pointer before use
+      if (m_vertexDeclaration == nullptr)
+      {
+         ShowError("SharedVertexBuffer::Upload() - m_vertexDeclaration is NULL! Cannot create vertex buffer.");
+         return;
+      }
+
       unsigned int size = m_count * m_bytePerElement;
 
       // Create data block

@@ -66,7 +66,7 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
 }
 
 #if defined(ENABLE_BGFX)
-RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, bgfx::FrameBufferHandle fbh, 
+RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, bgfx::FrameBufferHandle fbh,
    bgfx::TextureHandle colorTex, bgfx::TextureFormat::Enum colFormat,
    bgfx::TextureHandle depthTex, bgfx::TextureFormat::Enum depthFormat,
    const string& name, const int width, const int height, const colorFormat format)
@@ -91,6 +91,31 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, bgfx:
       m_color_sampler = std::make_shared<Sampler>(rd, name + ".Color", type, colorTex, colFormat, width, height, false);
    if (bgfx::isValid(depthTex))
       m_depth_sampler = std::make_shared<Sampler>(rd, name + ".Depth", type, depthTex, depthFormat, width, height, false);
+   CreateLayerFramebuffers();
+}
+
+// On GPUs without BGFX_CAPS_VIEWPORT_LAYER_ARRAY (e.g. Quest/Adreno GLES, which has no
+// shader_viewport_layer_array extension), layered stereo targets are rendered one layer
+// per pass (see RenderPass::Execute), each layer needing its own single-layer framebuffer.
+void RenderTarget::CreateLayerFramebuffers()
+{
+   if (m_nLayers <= 1 || m_rd->SupportLayeredRendering() || !bgfx::isValid(m_color_tex))
+      return;
+   assert(m_nLayers <= 6);
+   for (int layer = 0; layer < m_nLayers; layer++)
+   {
+      bgfx::Attachment attachments[2];
+      attachments[0].init(m_color_tex, bgfx::Access::Write, static_cast<uint16_t>(layer), 1, 0, BGFX_RESOLVE_NONE);
+      uint8_t nAttachments = 1;
+      if (bgfx::isValid(m_depth_tex))
+      {
+         attachments[1].init(m_depth_tex, bgfx::Access::Write, static_cast<uint16_t>(layer), 1, 0, BGFX_RESOLVE_NONE);
+         nAttachments = 2;
+      }
+      m_framebuffer_layers[layer] = bgfx::createFrameBuffer(nAttachments, attachments);
+      if (!bgfx::isValid(m_framebuffer_layers[layer]))
+         PLOGE << "Failed to create per-layer framebuffer " << layer << " for render target '" << m_name << '\'';
+   }
 }
 #endif
 
@@ -187,6 +212,7 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
       exit(-1);
    }
    bgfx::setName(m_framebuffer, name.c_str());
+   CreateLayerFramebuffers();
 
 #elif defined(ENABLE_OPENGL)
    const GLuint col_type = ((format == RGBA32F) || (format == RGB32F)) ? GL_FLOAT : ((format == RGB16F) || (format == RGBA16F)) ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
@@ -485,6 +511,9 @@ RenderTarget::~RenderTarget()
 #if defined(ENABLE_BGFX)
    if (bgfx::isValid(m_framebuffer))
       bgfx::destroy(m_framebuffer);
+   for (int layer = 0; layer < m_nLayers && layer < 6; layer++)
+      if (bgfx::isValid(m_framebuffer_layers[layer]))
+         bgfx::destroy(m_framebuffer_layers[layer]);
    if (bgfx::isValid(m_color_tex))
       bgfx::destroy(m_color_tex);
    if (bgfx::isValid(m_depth_tex))
@@ -655,7 +684,7 @@ void RenderTarget::Activate(const int layer)
    current_render_layer = layer;
 
    #if defined(ENABLE_BGFX)
-   assert(layer == -1 || m_nLayers == 1);
+   assert(layer == -1 || m_nLayers == 1 || (layer < m_nLayers && bgfx::isValid(m_framebuffer_layers[layer])));
    m_rd->NextView();
    #ifdef _DEBUG
    bgfx::setViewName(m_rd->m_activeViewId, m_name.c_str());

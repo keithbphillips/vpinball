@@ -15,7 +15,7 @@ import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.libsdl.app.SDLActivity
 import org.vpinball.app.ui.VPinballContent
 
-class VPinballActivity : SDLActivity() {
+open class VPinballActivity : SDLActivity() {
     val viewModel: VPinballViewModel by viewModel<VPinballViewModel>()
 
     private var isAppInit by mutableStateOf(false)
@@ -23,10 +23,31 @@ class VPinballActivity : SDLActivity() {
 
     companion object {
         const val COMMAND_APP_INIT_COMPLETED = 0x8001
+
+        init {
+            // Initialize OpenXR loader BEFORE loading SDL/native libraries
+            try {
+                System.loadLibrary("openxr_init")
+                android.util.Log.i("VPinballActivity", "openxr_init library loaded")
+            } catch (e: UnsatisfiedLinkError) {
+                android.util.Log.e("VPinballActivity", "Failed to load openxr_init: ${e.message}")
+            }
+        }
     }
+
+    // Native method to initialize OpenXR loader
+    private external fun initializeOpenXRLoader(): Boolean
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Initialize OpenXR loader before any other native code runs
+        val openxrInitialized = initializeOpenXRLoader()
+        if (openxrInitialized) {
+            android.util.Log.i("VPinballActivity", "OpenXR loader initialized successfully")
+        } else {
+            android.util.Log.e("VPinballActivity", "Failed to initialize OpenXR loader")
+        }
 
         window.decorView.windowInsetsController?.show(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars())
 
@@ -40,6 +61,7 @@ class VPinballActivity : SDLActivity() {
     override fun onUnhandledMessage(command: Int, param: Any?): Boolean {
         if (command == COMMAND_APP_INIT_COMPLETED) {
             isAppInit = true
+            VPinballManager.autoPlayPendingTable()
             return true
         }
 
@@ -65,6 +87,7 @@ class VPinballActivity : SDLActivity() {
             "SDL3",
             "SDL3_image",
             "SDL3_ttf",
+            // openxr_loader now provided by Maven dependency
             "freeimage",
             "pinmame",
             "altsound",

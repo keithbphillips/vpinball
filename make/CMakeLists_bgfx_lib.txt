@@ -74,6 +74,8 @@ add_library(vpinball SHARED ${VPINBALL_SOURCES})
 
 target_include_directories(vpinball PUBLIC
    ${CMAKE_SOURCE_DIR}/third-party/include
+   ${CMAKE_SOURCE_DIR}/third-party/Meta-OpenXR-SDK/OpenXR
+   ${CMAKE_SOURCE_DIR}/third-party/Meta-OpenXR-SDK/Samples/3rdParty/khronos/openxr/OpenXR-SDK/src/common
    ${CMAKE_SOURCE_DIR}
    standalone/inc/wine/include
    standalone/inc/wine/dlls/atl
@@ -94,6 +96,8 @@ target_compile_definitions(vpinball PRIVATE
     __LIBVPINBALL__
 
     ENABLE_BGFX
+    $<$<STREQUAL:${PLATFORM},android>:ENABLE_XR>
+    $<$<STREQUAL:${PLATFORM},android>:ENABLE_META_XR>
 
     __WINESRC__
     WINE_UNICODE_NATIVE
@@ -197,6 +201,8 @@ if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
    )
 elseif(PLATFORM STREQUAL "android")
    target_link_libraries(vpinball PUBLIC
+      # openxr_loader needed for CMake build, also provided by Maven dependency at APK build time
+      openxr_loader
       EGL
       GLESv3
       android

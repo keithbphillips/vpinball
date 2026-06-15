@@ -400,11 +400,23 @@ void RenderDevice::RenderThread(RenderDevice* rd, const bgfx::Init& initReq)
    if (g_pplayer->m_vrDevice)
    {
       assert((init.resolution.reset & BGFX_RESET_VSYNC) == 0); // Display VSync must be disabled as we are synced by OpenXR on the headset display
-      init.type = bgfx::RendererType::Direct3D11; // TODO support other backends
+      #if defined(__ANDROID__)
+      init.type = bgfx::RendererType::OpenGLES; // Android/Quest uses OpenGLES for VR
+      PLOGI << "VR Mode: Selected OpenGLES renderer for Android";
+      #else
+      init.type = bgfx::RendererType::Direct3D11; // Desktop uses Direct3D11 for VR
+      PLOGI << "VR Mode: Selected Direct3D11 renderer for Desktop";
+      #endif
       init.resolution.width = max(init.resolution.width, static_cast<uint32_t>(g_pplayer->m_vrDevice->GetEyeWidth())); // Needed for bgfx::clear to work
       init.resolution.height = max(init.resolution.height, static_cast<uint32_t>(g_pplayer->m_vrDevice->GetEyeHeight())); // Needed for bgfx::clear to work
       init.platformData.context = g_pplayer->m_vrDevice->GetGraphicContext(); // Use the context selected by OpenXR
    }
+   else
+   {
+      PLOGI << "Non-VR Mode: VR device not initialized";
+   }
+   #else
+   PLOGI << "ENABLE_XR not defined - VR support disabled at compile time";
    #endif
 
    // Store the user requested VSync setting, but always initialize with VSync disabled as we will enable it when needed
@@ -422,6 +434,14 @@ void RenderDevice::RenderThread(RenderDevice* rd, const bgfx::Init& initReq)
    // to do so, ending up with this thread being the only BGFX thread.
    // This is also required for OpenXR which needs all the GPU submission calls to be performed after WaitFrame (sync) and between Begin/EndFrame
    bgfx::renderFrame();
+
+   #ifdef ENABLE_XR
+   // Make the graphics context current on this render thread before bgfx initializes
+   if (g_pplayer->m_vrDevice)
+   {
+      g_pplayer->m_vrDevice->MakeContextCurrentOnThread();
+   }
+   #endif
 
    if (!bgfx::init(init))
    {
@@ -493,7 +513,13 @@ void RenderDevice::RenderThread(RenderDevice* rd, const bgfx::Init& initReq)
          {
             // FIXME No VR target, we should still render to the preview window
             if (vrRenderTarget == nullptr)
+            {
+               // Session is not rendering (no acquired swapchain image): block frame
+               // preparation, as the game thread must not build a frame against a
+               // null output backbuffer.
+               rd->m_framePending = true;
                return;
+            }
 
             // Set acquired swapchain images as render target, request a new renderframe from GameLogic thread, and wait for it
             #ifdef MSVC_CONCURRENCY_VIEWER
@@ -529,6 +555,10 @@ void RenderDevice::RenderThread(RenderDevice* rd, const bgfx::Init& initReq)
                span *tagSpan = new span(series, 1, _T("VPX->BGFX"));
                #endif
                std::lock_guard lock(rd->m_frameMutex);
+               // TODO temporary Quest bring-up diagnostic: log the full render frame once after startup
+               static int s_xrFrameCounter = 0;
+               if (++s_xrFrameCounter == 100)
+                  rd->m_logNextFrame = true;
                g_pplayer->m_renderProfiler->NewFrame(g_pplayer->m_time_msec);
                g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_SUBMIT);
                rd->SubmitRenderFrame();
@@ -822,6 +852,20 @@ RenderDevice::RenderDevice(
    #endif
 
    ResetActiveView();
+
+   // Create vertex declarations BEFORE spawning render thread to avoid race condition
+   // The render thread may call UpdateVisibilityMask() which creates VertexBuffers that need these declarations
+   m_pVertexTexelDeclaration = new bgfx::VertexLayout;
+   m_pVertexTexelDeclaration->begin()
+      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+      .end();
+   m_pVertexNormalTexelDeclaration = new bgfx::VertexLayout;
+   m_pVertexNormalTexelDeclaration->begin()
+      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+      .end();
 
    m_renderDeviceAlive = true;
    m_renderThread = std::thread(&RenderThread, this, init);
@@ -1188,22 +1232,11 @@ RenderDevice::RenderDevice(
    #endif
 
    // create default vertex declarations for shaders
-   #if defined(ENABLE_BGFX)
-   m_pVertexTexelDeclaration = new bgfx::VertexLayout; // TODO remove Pos/TexCoord format and only use one Pos/Normal/TexCoord
-   m_pVertexTexelDeclaration->begin()
-      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-      .end();
-   m_pVertexNormalTexelDeclaration = new bgfx::VertexLayout;
-   m_pVertexNormalTexelDeclaration->begin()
-      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-      .end();
-   #elif defined(ENABLE_DX9)
+   #if defined(ENABLE_DX9)
    CHECKD3D(m_pD3DDevice->CreateVertexDeclaration(VertexTexelElement, &m_pVertexTexelDeclaration));
    CHECKD3D(m_pD3DDevice->CreateVertexDeclaration(VertexNormalTexelElement, &m_pVertexNormalTexelDeclaration));
    #endif
+   // Note: BGFX vertex declarations are now created earlier in constructor to avoid race condition with RenderThread
 
    // Vertex buffers
    static constexpr float verts[4 * 5] =

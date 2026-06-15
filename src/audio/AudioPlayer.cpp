@@ -6,6 +6,10 @@
 #include "SoundPlayer.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_audio.h>
+#ifdef __ANDROID__
+#include <thread>
+#include <chrono>
+#endif
 
 #define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
 #define MA_ENABLE_CUSTOM
@@ -330,19 +334,69 @@ AudioPlayer::~AudioPlayer()
    m_audioStreams.clear();
    m_pendingDeleteAudioStreams.clear();
    m_music = nullptr;
-   if (m_backglassEngine)
-      ma_engine_uninit(m_backglassEngine.get());
-   if (m_playfieldEngine)
-      ma_engine_uninit(m_playfieldEngine.get());
+
+   #ifdef __ANDROID__
+   // WORKAROUND: On Android, properly cleaning up audio causes race conditions
+   // where AudioTrack threads try to lock destroyed mutexes. This happens even
+   // with device stops, sleeps, and careful ordering.
+   //
+   // The cleanest solution is to leak the audio resources and let the OS
+   // clean them up when the process exits. This is acceptable because:
+   // 1. AudioPlayer is typically destroyed only when loading a new table or exiting
+   // 2. The OS will reclaim all resources when the process terminates
+   // 3. The alternative is consistent crashes during table loading
+
+   PLOGI << "AudioPlayer: Skipping audio cleanup on Android to avoid race conditions";
+
+   // Release the smart pointers without calling destructors
+   m_backglassEngine.release();
+   m_playfieldEngine.release();
+   m_backglassDevice.release();
+   m_playfieldDevice.release();
+   m_maContext.release();
+
+   // Don't close SDL audio device either
+   m_backglassSDLDevice = 0;
+
+   #else
+   // On non-Android platforms, do proper cleanup
+
    if (m_playfieldDevice)
-      ma_device_uninit(&m_playfieldDevice->device);
+   {
+      ma_device_stop(&m_playfieldDevice->device);
+   }
    if (m_backglassDevice)
+   {
+      ma_device_stop(&m_backglassDevice->device);
+   }
+
+   if (m_backglassEngine)
+   {
+      ma_engine_stop(m_backglassEngine.get());
+      ma_engine_uninit(m_backglassEngine.get());
+   }
+   if (m_playfieldEngine)
+   {
+      ma_engine_stop(m_playfieldEngine.get());
+      ma_engine_uninit(m_playfieldEngine.get());
+   }
+
+   if (m_playfieldDevice)
+   {
+      ma_device_uninit(&m_playfieldDevice->device);
+   }
+   if (m_backglassDevice)
+   {
       ma_device_uninit(&m_backglassDevice->device);
+   }
+
    if (m_maContext)
       ma_context_uninit(m_maContext.get());
    if (m_backglassSDLDevice != 0)
       SDL_CloseAudioDevice(m_backglassSDLDevice);
+
    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+   #endif
 }
 
 void AudioPlayer::SetMainVolume(float backglassVolume, float playfieldVolume)

@@ -49,7 +49,7 @@ if [ "${SDL3_EXPECTED_SHA}" != "${SDL3_FOUND_SHA}" ]; then
    tar xzf SDL-${SDL_SHA}.tar.gz
    mv SDL-${SDL_SHA} SDL
    cd SDL
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DSDL_SHARED=ON \
       -DSDL_STATIC=OFF \
       -DSDL_TEST_LIBRARY=OFF \
@@ -58,29 +58,35 @@ if [ "${SDL3_EXPECTED_SHA}" != "${SDL3_FOUND_SHA}" ]; then
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
-      -DANDROID_NDK=${ANDROID_NDK_HOME} \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
-   rm build/SDL3jarTargets.cmake
+   rm -f build/SDL3jarTargets.cmake
    cd ..
 
    curl -sL https://github.com/libsdl-org/SDL_image/archive/${SDL_IMAGE_SHA}.tar.gz -o SDL_image-${SDL_IMAGE_SHA}.tar.gz
    tar xzf SDL_image-${SDL_IMAGE_SHA}.tar.gz
    mv SDL_image-${SDL_IMAGE_SHA} SDL_image
    cd SDL_image
-   ./external/download.sh
-   cmake \
+   # Skip download.sh to avoid problematic AVIF/JXL dependencies
+   # ./external/download.sh
+   cmake -G "Unix Makefiles" \
       -DBUILD_SHARED_LIBS=ON \
       -DSDLIMAGE_SAMPLES=OFF \
       -DSDLIMAGE_DEPS_SHARED=ON \
-      -DSDLIMAGE_VENDORED=ON \
+      -DSDLIMAGE_VENDORED=OFF \
       -DSDLIMAGE_AVIF=OFF \
+      -DSDLIMAGE_JXL=OFF \
       -DSDLIMAGE_WEBP=OFF \
+      -DSDLIMAGE_TIF=ON \
+      -DSDLIMAGE_PNG=ON \
+      -DSDLIMAGE_JPG=ON \
       -DSDL3_DIR=../SDL/build \
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -91,15 +97,16 @@ if [ "${SDL3_EXPECTED_SHA}" != "${SDL3_FOUND_SHA}" ]; then
    mv SDL_ttf-${SDL_TTF_SHA} SDL_ttf
    cd SDL_ttf
    ./external/download.sh
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DBUILD_SHARED_LIBS=ON \
       -DSDLTTF_SAMPLES=OFF \
       -DSDLTTF_VENDORED=ON \
-      -DSDLTTF_HARFBUZZ=ON \
+      -DSDLTTF_HARFBUZZ=OFF \
       -DSDL3_DIR=../SDL/build \
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -128,10 +135,14 @@ if [ "${FREEIMAGE_EXPECTED_SHA}" != "${FREEIMAGE_FOUND_SHA}" ]; then
    tar xzf freeimage-${FREEIMAGE_SHA}.tar.gz
    mv freeimage-${FREEIMAGE_SHA} freeimage
    cd freeimage
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DPLATFORM=android \
       -DARCH=arm64-v8a \
       -DBUILD_STATIC=OFF \
+      -DCMAKE_SYSTEM_NAME=Android \
+      -DCMAKE_SYSTEM_VERSION=30 \
+      -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -163,10 +174,11 @@ if [ "${BGFX_EXPECTED_SHA}" != "${BGFX_FOUND_SHA}" ]; then
    cd bgfx.cmake
    rm -rf bgfx
    mv ../bgfx-${BGFX_PATCH_SHA} bgfx
-   cmake -S. \
+   cmake -S. -G "Unix Makefiles" \
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DBGFX_BUILD_EXAMPLES=OFF \
       -DBGFX_BUILD_TOOLS=OFF \
       -DBGFX_CONFIG_MULTITHREADED=ON \
@@ -201,10 +213,14 @@ if [ "${PINMAME_EXPECTED_SHA}" != "${PINMAME_FOUND_SHA}" ]; then
    mv pinmame-${PINMAME_SHA} pinmame
    cd pinmame
    cp cmake/libpinmame/CMakeLists.txt .
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DPLATFORM=android \
       -DARCH=arm64-v8a \
       -DBUILD_STATIC=OFF \
+      -DCMAKE_SYSTEM_NAME=Android \
+      -DCMAKE_SYSTEM_VERSION=30 \
+      -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -233,10 +249,11 @@ if [ "${OPENXR_EXPECTED_SHA}" != "${OPENXR_FOUND_SHA}" ]; then
    tar xzf OpenXR-SDK-Source-${OPENXR_SHA}.tar.gz
    mv OpenXR-SDK-Source-${OPENXR_SHA} openxr
    cd openxr
-   cmake  \
+   cmake  -G "Unix Makefiles" \
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DBUILD_TESTS=OFF \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
@@ -266,11 +283,16 @@ if [ "${LIBDMDUTIL_EXPECTED_SHA}" != "${LIBDMDUTIL_FOUND_SHA}" ]; then
    tar xzf libdmdutil-${LIBDMDUTIL_SHA}.tar.gz
    mv libdmdutil-${LIBDMDUTIL_SHA} libdmdutil
    cd libdmdutil
-   ./platforms/android/arm64-v8a/external.sh
-   cmake \
+   export ANDROID_HOME ANDROID_NDK_HOME
+   BUILD_TYPE=${BUILD_TYPE} ./platforms/android/arm64-v8a/external.sh
+   cmake -G "Unix Makefiles" \
       -DPLATFORM=android \
       -DARCH=arm64-v8a \
       -DBUILD_STATIC=OFF \
+      -DCMAKE_SYSTEM_NAME=Android \
+      -DCMAKE_SYSTEM_VERSION=30 \
+      -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -299,7 +321,7 @@ if [ "${LIBALTSOUND_EXPECTED_SHA}" != "${LIBALTSOUND_FOUND_SHA}" ]; then
    tar xzf libaltsound-${LIBALTSOUND_SHA}.tar.gz
    mv libaltsound-${LIBALTSOUND_SHA} libaltsound
    cd libaltsound
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DPLATFORM=android \
       -DARCH=arm64-v8a \
       -DBUILD_STATIC=OFF \
@@ -332,10 +354,14 @@ if [ "${LIBDOF_EXPECTED_SHA}" != "${LIBDOF_FOUND_SHA}" ]; then
    mv libdof-${LIBDOF_SHA} libdof
    cd libdof
    ./platforms/android/arm64-v8a/external.sh
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DPLATFORM=android \
       -DARCH=arm64-v8a \
       -DBUILD_STATIC=OFF \
+      -DCMAKE_SYSTEM_NAME=Android \
+      -DCMAKE_SYSTEM_VERSION=30 \
+      -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}
@@ -365,9 +391,9 @@ if [ "${FFMPEG_EXPECTED_SHA}" != "${FFMPEG_FOUND_SHA}" ]; then
    mv FFmpeg-${FFMPEG_SHA} ffmpeg
    cd ffmpeg
    if [[ $(uname) == "Linux" ]]; then
-      TOOLCHAIN=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64
+      TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
    elif [[ $(uname) == "Darwin" ]]; then
-      TOOLCHAIN=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/darwin-x86_64
+      TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/darwin-x86_64"
    fi
    ./configure \
       --enable-cross-compile \
@@ -414,7 +440,7 @@ if [ "${LIBZIP_EXPECTED_SHA}" != "${LIBZIP_FOUND_SHA}" ]; then
    tar xzf libzip-${LIBZIP_SHA}.tar.gz
    mv libzip-${LIBZIP_SHA} libzip
    cd libzip
-   cmake \
+   cmake -G "Unix Makefiles" \
       -DBUILD_SHARED_LIBS=ON \
       -DENABLE_ZSTD=OFF \
       -DENABLE_BZIP2=OFF \
@@ -427,7 +453,7 @@ if [ "${LIBZIP_EXPECTED_SHA}" != "${LIBZIP_FOUND_SHA}" ]; then
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=30 \
       -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
-      -DANDROID_NDK=${ANDROID_NDK_HOME} \
+      -DANDROID_NDK="${ANDROID_NDK_HOME}" \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
       -B build
    cmake --build build -- -j${NUM_PROCS}

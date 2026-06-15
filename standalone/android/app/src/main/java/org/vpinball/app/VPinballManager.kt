@@ -1,7 +1,9 @@
 package org.vpinball.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -66,7 +68,14 @@ object VPinballManager : KoinComponent {
         SAFFileSystem.initialize(activity)
     }
 
+    private var startedUp = false
+
     fun startup() {
+        // Called from the Compose splash path (2D) and autoPlayPendingTable (VR);
+        // VPinballInit must only run once per process.
+        if (startedUp) return
+        startedUp = true
+
         runCatching { FileUtils.copyAssets(activity.assets, "", activity.filesDir) }
 
         vpinballJNI.VPinballInit { value, jsonData ->
@@ -146,6 +155,14 @@ object VPinballManager : KoinComponent {
                 VPinballEvent.PLAYER_CLOSED -> {
                     val tableToCleanup = activeTable
                     activeTable = null
+                    if (activity is VPinballVRActivity) {
+                        // Leaving VR: clean up, then restart into the 2D table list.
+                        CoroutineScope(Dispatchers.IO).launch {
+                            tableToCleanup?.let { TableManager.getInstance().cleanupLoadedTable(it) }
+                            withContext(Dispatchers.Main) { relaunch(VPinballActivity::class.java) }
+                        }
+                        return@VPinballInit
+                    }
                     CoroutineScope(Dispatchers.Main).launch {
                         viewModel.playing(false)
 
@@ -294,6 +311,15 @@ object VPinballManager : KoinComponent {
 
     fun play(table: Table) {
         if (activeTable != null) return
+
+        // Horizon OS decides panel vs immersive per activity component, so a table
+        // launched from the 2D list must relaunch the process into VPinballVRActivity
+        // to enter VR. The pending table is auto-played after the restart.
+        if (activity !is VPinballVRActivity) {
+            relaunch(VPinballVRActivity::class.java, table.uuid)
+            return
+        }
+
         activeTable = table
         error = null
         CoroutineScope(Dispatchers.IO).launch {
@@ -345,6 +371,52 @@ object VPinballManager : KoinComponent {
 
     fun stop() {
         vpinballJNI.VPinballStop()
+    }
+
+    private const val VR_LAUNCH_PREFS = "vr_launch"
+    private const val PENDING_TABLE_KEY = "pending_table_uuid"
+
+    /** Restarts the process into the given activity. SDL/native state cannot survive
+     *  an activity swap, so the process is killed and recreated (the startActivity
+     *  binder call completes before the kill, like ProcessPhoenix). */
+    private fun relaunch(target: Class<out VPinballActivity>, pendingTableUuid: String? = null) {
+        val prefs = activity.getSharedPreferences(VR_LAUNCH_PREFS, Context.MODE_PRIVATE).edit()
+        if (pendingTableUuid != null) {
+            prefs.putString(PENDING_TABLE_KEY, pendingTableUuid)
+        } else {
+            prefs.remove(PENDING_TABLE_KEY)
+        }
+        prefs.commit()
+
+        val intent =
+            Intent(activity, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        activity.startActivity(intent)
+        activity.finishAffinity()
+        Process.killProcess(Process.myPid())
+    }
+
+    /** Called once app init completes; in VR mode this starts the table that
+     *  triggered the relaunch from the 2D list. */
+    fun autoPlayPendingTable() {
+        if (activity !is VPinballVRActivity) return
+        val prefs = activity.getSharedPreferences(VR_LAUNCH_PREFS, Context.MODE_PRIVATE)
+        val uuid = prefs.getString(PENDING_TABLE_KEY, null) ?: return
+        prefs.edit().remove(PENDING_TABLE_KEY).commit()
+        // APP_INIT_COMPLETED only means the SDL window exists; settings are loaded by
+        // VPinballInit inside startup(). The Compose splash normally drives this, but
+        // the VR window is invisible so it must happen here.
+        startup()
+        TableManager.initialize(activity.applicationContext)
+        CoroutineScope(Dispatchers.IO).launch {
+            TableManager.getInstance().refresh()
+            val table = TableManager.getInstance().getTable(uuid)
+            if (table != null) {
+                withContext(Dispatchers.Main) { play(table) }
+            } else {
+                log(VPinballLogLevel.ERROR, "Pending VR table not found: $uuid")
+                withContext(Dispatchers.Main) { relaunch(VPinballActivity::class.java) }
+            }
+        }
     }
 
     fun showError(message: String) {

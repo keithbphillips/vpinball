@@ -212,7 +212,11 @@ Player::Player(PinTable *const editor_table, PinTable *const live_table, const i
       #endif
       
       const Settings& settings = g_pvp->m_settings; // Always use main application settings (not overridable per table)
-      m_playfieldWnd = new VPX::Window("Visual Pinball Player"s, settings, stereo3D == STEREO_VR ? VPXWindowId::VPXWINDOW_VRPreview : VPXWindowId::VPXWINDOW_Playfield);
+      if (stereo3D == STEREO_VR && m_vrDevice)
+         // Use VR-specific constructor with eye resolution from VR device
+         m_playfieldWnd = new VPX::Window(m_vrDevice->GetEyeWidth() * 2, m_vrDevice->GetEyeHeight()); // Double width for both eyes
+      else
+         m_playfieldWnd = new VPX::Window("Visual Pinball Player"s, settings, stereo3D == STEREO_VR ? VPXWindowId::VPXWINDOW_VRPreview : VPXWindowId::VPXWINDOW_Playfield);
 
       const float pfRefreshRate = m_playfieldWnd->GetRefreshRate(); 
       m_maxFramerate = static_cast<float>(m_ptable->m_settings.GetPlayer_MaxFramerate());
