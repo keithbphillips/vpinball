@@ -73,6 +73,10 @@ android {
     namespace = "org.vpinball.app"
     compileSdk = 35
 
+    // Pinned for the Quest port — must match the NDK used to build libvpinball.so
+    // and the external dependencies (see docs/ANDROID_QUEST_BUILD.md).
+    ndkVersion = "28.2.13676358"
+
     defaultConfig {
         applicationId = "org.vpinball.vpinball_bgfx"
         minSdk = 30
